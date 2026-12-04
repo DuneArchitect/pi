@@ -9,6 +9,7 @@ import { Box } from "../src/components/box.ts";
 import { Editor } from "../src/components/editor.ts";
 import { HStack } from "../src/components/h-stack.ts";
 import { Image } from "../src/components/image.ts";
+import { Markdown } from "../src/components/markdown.ts";
 import { MouseRegion } from "../src/components/mouse-region.ts";
 import { ScrollView } from "../src/components/scroll-view.ts";
 import { SelectList } from "../src/components/select-list.ts";
@@ -22,10 +23,10 @@ import {
 	resetCapabilitiesCache,
 	setCapabilities,
 } from "../src/terminal-image.ts";
-import { CURSOR_MARKER, renderFakeCursor, type TuiMouseEvent } from "../src/tui.ts";
+import { type Component, CURSOR_MARKER, renderFakeCursor, type TuiMouseEvent } from "../src/tui.ts";
 import { TuiAltScreen } from "../src/tui-alt-screen.ts";
 import { stripTerminalSequences, visibleWidth } from "../src/utils.ts";
-import { defaultEditorTheme } from "./test-themes.ts";
+import { defaultEditorTheme, defaultMarkdownTheme } from "./test-themes.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
 const OSC133_ZONE_START = "\x1b]133;A\x07";
@@ -61,6 +62,35 @@ class RecordingTerminal extends VirtualTerminal {
 	override stop(): void {
 		this.events.push({ type: "stop" });
 		super.stop();
+	}
+}
+
+async function selectAndCopyText(
+	component: Component,
+	width: number,
+	height: number,
+	start: { x: number; y: number },
+	end: { x: number; y: number },
+): Promise<string> {
+	const terminal = new RecordingTerminal(width, height);
+	const copied: string[] = [];
+	const tui = new TuiAltScreen(terminal, undefined, undefined, {
+		copySelection: async (text) => {
+			copied.push(text);
+			return true;
+		},
+	});
+	tui.addChild(component);
+	tui.start();
+	try {
+		await terminal.waitForRender();
+		terminal.sendInput(`\x1b[<0;${start.x + 1};${start.y + 1}M`);
+		terminal.sendInput(`\x1b[<32;${end.x + 1};${end.y + 1}M`);
+		terminal.sendInput(`\x1b[<3;${end.x + 1};${end.y + 1}m`);
+		await terminal.waitForRender();
+		return copied[0] ?? "";
+	} finally {
+		tui.stop();
 	}
 }
 
@@ -1538,6 +1568,140 @@ describe("TuiAltScreen", () => {
 		assert.deepStrictEqual(openedUrls, [url, belUrl, emojiUrl]);
 
 		tui.stop();
+	});
+
+	it("copies a long command without line breaks introduced by wrapping", async () => {
+		const width = 18;
+		const command = "npm run test -- --project coding-agent --watch=false";
+		const text = new Text(command, 0, 0);
+		const rendered = text.render(width);
+		assert.ok(rendered.length > 1);
+
+		assert.strictEqual(
+			await selectAndCopyText(
+				text,
+				width,
+				rendered.length + 1,
+				{ x: 0, y: 0 },
+				{ x: width - 1, y: rendered.length - 1 },
+			),
+			command,
+		);
+	});
+
+	it("preserves source spaces at soft-wrap boundaries", async () => {
+		const width = 10;
+		const source = "alpha beta gamma delta epsilon";
+		const text = new Text(source, 0, 0);
+		const rendered = text.render(width);
+
+		assert.strictEqual(
+			await selectAndCopyText(
+				text,
+				width,
+				rendered.length + 1,
+				{ x: 0, y: 0 },
+				{ x: width - 1, y: rendered.length - 1 },
+			),
+			source,
+		);
+	});
+
+	it("does not insert spaces between fragments of a wrapped long token", async () => {
+		const width = 12;
+		const source = "abcdefghijklmnopqrstuvwxyz0123456789";
+		const text = new Text(source, 0, 0);
+		const rendered = text.render(width);
+
+		assert.strictEqual(
+			await selectAndCopyText(
+				text,
+				width,
+				rendered.length + 1,
+				{ x: 0, y: 0 },
+				{ x: width - 1, y: rendered.length - 1 },
+			),
+			source,
+		);
+	});
+
+	it("preserves wrapped text metadata through padded boxes", async () => {
+		const width = 18;
+		const source = "npm run test -- --watch=false";
+		const box = new Box(0, 1);
+		box.addChild(new Text(source, 0, 0));
+		const rendered = box.render(width);
+
+		assert.strictEqual(
+			await selectAndCopyText(
+				box,
+				width,
+				rendered.length + 1,
+				{ x: 0, y: 1 },
+				{ x: width - 1, y: rendered.length - 2 },
+			),
+			source,
+		);
+	});
+
+	it("preserves source line breaks while removing soft wraps in mixed selections", async () => {
+		const width = 14;
+		const source = "alpha beta gamma delta\nnext command with several arguments";
+		const text = new Text(source, 0, 0);
+		const rendered = text.render(width);
+
+		assert.strictEqual(
+			await selectAndCopyText(
+				text,
+				width,
+				rendered.length + 1,
+				{ x: 0, y: 0 },
+				{ x: width - 1, y: rendered.length - 1 },
+			),
+			source,
+		);
+	});
+
+	it("copies a partial selection across a soft wrap without adding a line break", async () => {
+		const width = 15;
+		const text = new Text("prefix selected words suffix", 0, 0);
+		const rendered = text.render(width);
+		assert.strictEqual(rendered.length, 2);
+
+		assert.strictEqual(
+			await selectAndCopyText(text, width, rendered.length + 1, { x: 7, y: 0 }, { x: 4, y: 1 }),
+			"selected words",
+		);
+	});
+
+	it("copies wrapped Markdown code without changing its command line", async () => {
+		const width = 22;
+		const command = "npm run test -- --project coding-agent --watch=false";
+		const markdown = new Markdown(["```text", command, "```"].join("\n"), 0, 0, defaultMarkdownTheme);
+		const lines = markdown.render(width).map((line) => stripTerminalSequences(line).trimEnd());
+		const firstCommandRow = lines.findIndex((line) => line.includes("npm run test"));
+		const lastCommandRow = lines.findIndex((line) => line.includes("--watch=false"));
+		assert.ok(firstCommandRow >= 0 && lastCommandRow > firstCommandRow);
+		const startColumn = lines[firstCommandRow]!.indexOf("npm run test");
+
+		assert.strictEqual(
+			await selectAndCopyText(
+				markdown,
+				width,
+				lines.length + 1,
+				{ x: startColumn, y: firstCommandRow },
+				{ x: width - 1, y: lastCommandRow },
+			),
+			command,
+		);
+	});
+
+	it("preserves explicit line breaks when copying visible text", async () => {
+		const width = 80;
+		const source = ["first line", "second line"].join("\n");
+		const text = new Text(source, 0, 0);
+
+		assert.strictEqual(await selectAndCopyText(text, width, 3, { x: 0, y: 0 }, { x: width - 1, y: 1 }), source);
 	});
 
 	it("selects visible text with the mouse and copies it with OSC 52 after a generic release", async () => {

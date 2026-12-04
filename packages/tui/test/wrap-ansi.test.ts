@@ -1,8 +1,35 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
-import { visibleWidth, wrapTextWithAnsi } from "../src/utils.ts";
+import { visibleWidth, wrapTextWithAnsi, wrapTextWithAnsiAndSelectionJoins } from "../src/utils.ts";
 
 describe("wrapTextWithAnsi", () => {
+	it("retains omitted source spaces and distinguishes hard line breaks for selection", () => {
+		const wrapped = wrapTextWithAnsiAndSelectionJoins("alpha  beta gamma delta\nnext command", 10);
+
+		assert.deepStrictEqual(wrapped.lines, ["alpha", "beta gamma", "delta", "next", "command"]);
+		assert.deepStrictEqual(
+			[...(wrapped.selectionJoins ?? [])],
+			[
+				[0, "  "],
+				[1, " "],
+				[3, " "],
+			],
+		);
+	});
+
+	it("marks boundaries inside long tokens with no source separator", () => {
+		const wrapped = wrapTextWithAnsiAndSelectionJoins("abcdefghijklmnopqrst", 8);
+
+		assert.deepStrictEqual(wrapped.lines, ["abcdefgh", "ijklmnop", "qrst"]);
+		assert.deepStrictEqual(
+			[...(wrapped.selectionJoins ?? [])],
+			[
+				[0, ""],
+				[1, ""],
+			],
+		);
+	});
+
 	describe("underline styling", () => {
 		it("should not apply underline style before the styled text", () => {
 			const underlineOn = "\x1b[4m";

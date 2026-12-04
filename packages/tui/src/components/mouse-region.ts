@@ -22,6 +22,10 @@ export class MouseRegion implements Component {
 		return this.child.render(width);
 	}
 
+	getSelectionLineJoins(width: number): ReadonlyMap<number, string> | undefined {
+		return this.child.getSelectionLineJoins?.(width);
+	}
+
 	handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | TuiMouseEventResult | undefined {
 		const childResult = dispatchMouseEvent(this.child, event);
 		return childResult ?? this.onMouse(event);

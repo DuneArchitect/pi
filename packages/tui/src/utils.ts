@@ -1034,122 +1034,126 @@ export function flattenLines(lines: readonly string[]): void {
 	for (const line of lines) Number(line);
 }
 
-export function wrapTextWithAnsi(text: string, width: number): string[] {
-	if (!text) {
-		return [""];
-	}
+export interface WrappedTextWithSelectionJoins {
+	lines: string[];
+	/** Source text omitted at a visual wrap, keyed by the row before that wrap. */
+	selectionJoins?: ReadonlyMap<number, string>;
+}
 
-	// Handle newlines by processing each line separately
-	// Track ANSI state across lines so styles carry over after literal newlines
+type SelectionJoinRecorder = (row: number, text: string) => void;
+
+export function wrapTextWithAnsi(text: string, width: number): string[] {
+	return wrapText(text, width);
+}
+
+/** Wrap text and retain the source characters needed to reconstruct soft-wrap boundaries during selection copy. */
+export function wrapTextWithAnsiAndSelectionJoins(text: string, width: number): WrappedTextWithSelectionJoins {
+	let selectionJoins: Map<number, string> | undefined;
+	const lines = wrapText(text, width, (row, value) => {
+		selectionJoins ??= new Map<number, string>();
+		selectionJoins.set(row, value);
+	});
+	return { lines, ...(selectionJoins === undefined ? {} : { selectionJoins }) };
+}
+
+function wrapText(text: string, width: number, recordSelectionJoin?: SelectionJoinRecorder): string[] {
+	if (!text) return [""];
+
+	// Source newlines remain hard boundaries; wraps inside each source line retain omitted whitespace.
 	const inputLines = text.split(/\r\n|\r|\n/);
 	const result: string[] = [];
 	const tracker = new AnsiCodeTracker();
 
 	for (const inputLine of inputLines) {
-		// Prepend active ANSI codes from previous lines (except for first line)
 		const prefix = result.length > 0 ? tracker.getActiveCodes() : "";
-		const wrappedLines = wrapSingleLine(prefix + inputLine, width);
-		for (const wrappedLine of wrappedLines) {
-			result.push(wrappedLine);
-		}
-		// Update tracker with codes from this line for next iteration
+		const rowOffset = result.length;
+		const recordLineJoin = recordSelectionJoin
+			? (row: number, value: string) => recordSelectionJoin(rowOffset + row, value)
+			: undefined;
+		for (const wrappedLine of wrapSingleLine(prefix + inputLine, width, recordLineJoin)) result.push(wrappedLine);
 		updateTrackerFromText(inputLine, tracker);
 	}
 
 	return result.length > 0 ? result : [""];
 }
 
-function wrapSingleLine(line: string, width: number): string[] {
-	if (!line) {
-		return [""];
-	}
+function wrapSingleLine(line: string, width: number, recordSelectionJoin?: SelectionJoinRecorder): string[] {
+	if (!line) return [""];
 
 	const visibleLength = visibleWidth(line);
-	if (visibleLength <= width) {
-		return [line];
-	}
+	if (visibleLength <= width) return [line];
 
 	const wrapped: string[] = [];
 	const tracker = new AnsiCodeTracker();
 	const tokens = splitIntoTokensWithAnsi(line);
 
 	let currentLine = "";
+	let currentText = "";
 	let currentVisibleLength = 0;
+	const appendWrappedLine = (wrappedLine: string, omittedText: string): void => {
+		recordSelectionJoin?.(wrapped.length, omittedText);
+		wrapped.push(wrappedLine);
+	};
 
 	for (const token of tokens) {
 		const tokenVisibleLength = visibleWidth(token);
+		const tokenText = recordSelectionJoin ? stripTerminalSequences(token) : "";
 		const isWhitespace = isWhitespaceToken(token);
 
-		// Token itself is too long - break it character by character
 		if (tokenVisibleLength > width && !isWhitespace) {
 			if (currentLine) {
-				// Trim before adding the reset, which would otherwise block the final trimEnd()
-				currentLine = currentLine.trimEnd();
-				// Add specific reset for underline only (preserves background)
+				const lineToWrap = currentLine.trimEnd();
+				const omittedText = recordSelectionJoin ? (/\s+$/.exec(currentText)?.[0] ?? "") : "";
 				const lineEndReset = tracker.getLineEndReset();
-				if (lineEndReset) {
-					currentLine += lineEndReset;
-				}
-				wrapped.push(currentLine);
+				appendWrappedLine(lineToWrap + lineEndReset, omittedText);
 				currentLine = "";
+				currentText = "";
 				currentVisibleLength = 0;
 			}
 
-			// Break long token - breakLongWord handles its own resets
 			const broken = breakLongWord(token, width, tracker);
-			for (let i = 0; i < broken.length - 1; i++) {
-				wrapped.push(broken[i]!);
-			}
+			for (let i = 0; i < broken.length - 1; i++) appendWrappedLine(broken[i]!, "");
 			currentLine = broken[broken.length - 1];
+			currentText = recordSelectionJoin ? stripTerminalSequences(currentLine) : "";
 			currentVisibleLength = visibleWidth(currentLine);
 			continue;
 		}
 
-		// Check if adding this token would exceed width
 		const totalNeeded = currentVisibleLength + tokenVisibleLength;
-
 		if (totalNeeded > width && currentVisibleLength > 0) {
-			// Trim trailing whitespace, then add underline reset (not full reset, to preserve background)
 			let lineToWrap = currentLine.trimEnd();
+			const omittedText = recordSelectionJoin ? (/\s+$/.exec(currentText)?.[0] ?? "") : "";
 			if (isWhitespace) {
-				// The dropped space may carry codes (e.g. closing a styled word). Keep them on the wrapped line so
-				// the style ends there and is not re-opened on the next line.
+				// Keep style transitions on the rendered row even though its source whitespace moves to the copied text.
 				lineToWrap += extractAnsiCodes(token);
 				updateTrackerFromText(token, tracker);
 			}
 			const lineEndReset = tracker.getLineEndReset();
-			if (lineEndReset) {
-				lineToWrap += lineEndReset;
-			}
-			wrapped.push(lineToWrap);
+			if (lineEndReset) lineToWrap += lineEndReset;
+			appendWrappedLine(lineToWrap, omittedText + (isWhitespace ? tokenText : ""));
 			if (isWhitespace) {
-				// Don't start new line with whitespace
 				currentLine = tracker.getActiveCodes();
+				currentText = "";
 				currentVisibleLength = 0;
 				continue;
 			}
 			currentLine = tracker.getActiveCodes() + token;
+			currentText = recordSelectionJoin ? tokenText : "";
 			currentVisibleLength = tokenVisibleLength;
 		} else if (isWhitespace && totalNeeded > width && token.includes("\x1b")) {
-			// Whitespace wider than an empty line. Plain spaces are removed by the final trimEnd(), but codes after
-			// them (e.g. a trailing reset) would block that and leave the line wider than width. Keep only the codes.
+			// Whitespace wider than an empty line. Keep only ANSI codes in the rendered row.
 			currentLine += extractAnsiCodes(token);
 		} else {
-			// Add to current line
 			currentLine += token;
+			if (recordSelectionJoin) currentText += tokenText;
 			currentVisibleLength += tokenVisibleLength;
 		}
 
 		updateTrackerFromText(token, tracker);
 	}
 
-	if (currentLine) {
-		// No reset at end of final line - let caller handle it
-		wrapped.push(currentLine);
-	}
-
-	// Trailing whitespace can cause lines to exceed the requested width
-	return wrapped.length > 0 ? wrapped.map((line) => line.trimEnd()) : [""];
+	if (currentLine) wrapped.push(currentLine);
+	return wrapped.length > 0 ? wrapped.map((wrappedLine) => wrappedLine.trimEnd()) : [""];
 }
 
 export const PUNCTUATION_REGEX = /[(){}[\]<>.,;:'"!?+\-=*/\\|&%^$#@~`]/;

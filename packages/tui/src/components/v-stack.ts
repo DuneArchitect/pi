@@ -7,6 +7,33 @@ export class VStack extends Stack {
 		super(children, options);
 	}
 
+	override getSelectionLineJoins(width: number): ReadonlyMap<number, string> | undefined {
+		const viewport = { width: Math.max(1, width), height: Number.MAX_SAFE_INTEGER };
+		const entries = visibleStackEntries(this.entries, viewport);
+		const rendered = entries.map((entry) => entry.component.render(viewport.width));
+		const sizes = allocateStackSizes(
+			entries,
+			rendered.map((lines) => lines.length),
+			undefined,
+			this.gap,
+		);
+		const joins = new Map<number, string>();
+		let rowOffset = 0;
+		for (let index = 0; index < entries.length; index++) {
+			const child = entries[index]!.component;
+			const childLineCount = Math.min(rendered[index]!.length, sizes[index]!);
+			const childJoins = child.getSelectionLineJoins?.(viewport.width);
+			if (childJoins) {
+				for (const [row, text] of childJoins) {
+					if (row < childLineCount - 1) joins.set(rowOffset + row, text);
+				}
+			}
+			rowOffset += sizes[index]!;
+			if (index < entries.length - 1) rowOffset += this.gap;
+		}
+		return joins.size > 0 ? joins : undefined;
+	}
+
 	override render(width: number): string[] {
 		const viewport = { width: Math.max(1, width), height: Number.MAX_SAFE_INTEGER };
 		const entries = visibleStackEntries(this.entries, viewport);

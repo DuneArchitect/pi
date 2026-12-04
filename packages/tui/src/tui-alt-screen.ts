@@ -271,6 +271,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		super(terminal, showHardwareCursor, logDirectory);
 		this.implicitDocument = {
 			render: (width) => super.render(width),
+			getSelectionLineJoins: (width) => super.getSelectionLineJoins(width),
 			handleMouse: (event) => super.handleMouse(event),
 			invalidate: () => {
 				for (const child of this.children) child.invalidate();
@@ -1466,23 +1467,24 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const selection = this.getSelectionBounds();
 		if (!selection) return undefined;
 		let sourceLines: readonly string[] = this.previousScreen;
+		let selectionLineJoins: ReadonlyMap<number, string> | undefined;
 		if (selection.start.scrollView) {
 			if (!this.currentLayout) return undefined;
 			const box = getScrollViewBox(this.currentLayout, selection.start.scrollView);
 			if (!box?.scrollContentLines) return undefined;
 			sourceLines = box.scrollContentLines;
+			const content = box.children[0];
+			if (content) selectionLineJoins = content.component.getSelectionLineJoins?.(content.rect.width);
 		}
-		const lines: string[] = [];
+		let text = "";
 		for (let row = selection.start.row; row <= selection.end.row; row++) {
+			if (row > selection.start.row) text += selectionLineJoins?.get(row - 1) ?? "\n";
 			const line = sourceLines[row] ?? "";
 			const columns = this.getSelectionColumns(line, row, selection);
-			lines.push(
-				stripTerminalSequences(
-					sliceByColumn(line, columns.start, Math.max(0, columns.end - columns.start), true),
-				).trimEnd(),
-			);
+			text += stripTerminalSequences(
+				sliceByColumn(line, columns.start, Math.max(0, columns.end - columns.start), true),
+			).trimEnd();
 		}
-		const text = lines.join("\n");
 		return text.length === 0 ? undefined : text;
 	}
 
