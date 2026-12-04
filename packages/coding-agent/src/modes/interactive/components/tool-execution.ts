@@ -268,6 +268,22 @@ export class ToolExecutionComponent extends Container {
 		return super.render(width);
 	}
 
+	override getSelectionLineJoins(width: number): ReadonlyMap<number, string> | undefined {
+		if (this.argsPending) this.updateDisplay();
+		if (this.hideComponent) return undefined;
+		if (!this.hasRendererDefinition() || this.getRenderShell() !== "self") {
+			return super.getSelectionLineJoins(width);
+		}
+
+		const contentLines = this.selfRenderContainer.render(width);
+		const contentJoins = this.selfRenderContainer.getSelectionLineJoins(width);
+		if (!contentJoins) return undefined;
+		const rowOffset = contentLines.length > 0 ? 1 : 0;
+		const joins = new Map<number, string>();
+		for (const [row, text] of contentJoins) joins.set(rowOffset + row, text);
+		return joins;
+	}
+
 	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
 		if (!this.hasRendererDefinition() || this.getRenderShell() !== "self") return super.handleMouse(event);
 		if (event.y <= 0 || event.y > this.selfRenderHeight) return undefined;

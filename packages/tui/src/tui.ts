@@ -132,6 +132,9 @@ export interface Component {
 	/** Optional handler for keyboard input when component has focus. */
 	handleInput?(data: string): void;
 
+	/** Source text to restore between rows created by visual wrapping; absent rows are logical line breaks. */
+	getSelectionLineJoins?(width: number): ReadonlyMap<number, string> | undefined;
+
 	/** Optional normalized mouse handler. */
 	handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined;
 
@@ -470,6 +473,22 @@ export class Container implements Component {
 	render(width: number): readonly string[] {
 		this.childLines = renderChildLines(this.children, width, this.childLines);
 		return this.childLines.lines;
+	}
+
+	getSelectionLineJoins(width: number): ReadonlyMap<number, string> | undefined {
+		const layout = renderChildLines(this.children, width, this.childLines);
+		this.childLines = layout;
+		const joins = new Map<number, string>();
+		let rowOffset = 0;
+		for (let index = 0; index < layout.children.length; index++) {
+			const child = layout.children[index]!;
+			const childJoins = child.getSelectionLineJoins?.(width);
+			if (childJoins) {
+				for (const [row, text] of childJoins) joins.set(rowOffset + row, text);
+			}
+			rowOffset += layout.parts[index]!.length;
+		}
+		return joins.size > 0 ? joins : undefined;
 	}
 }
 

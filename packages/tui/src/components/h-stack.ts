@@ -9,6 +9,17 @@ export class HStack extends Stack {
 		super(children, options);
 	}
 
+	override getSelectionLineJoins(width: number): ReadonlyMap<number, string> | undefined {
+		const safeWidth = Math.max(1, width);
+		const viewport = { width: safeWidth, height: Number.MAX_SAFE_INTEGER };
+		const entries = visibleStackEntries(this.entries, viewport);
+		if (entries.length !== 1) return undefined;
+		const component = entries[0]!.component;
+		const intrinsicWidth = component.render(safeWidth).reduce((max, line) => Math.max(max, visibleWidth(line)), 0);
+		const widths = allocateStackSizes(entries, [intrinsicWidth], safeWidth, this.gap);
+		return component.getSelectionLineJoins?.(widths[0]!);
+	}
+
 	override render(width: number): string[] {
 		const safeWidth = Math.max(1, width);
 		const viewport = { width: safeWidth, height: Number.MAX_SAFE_INTEGER };

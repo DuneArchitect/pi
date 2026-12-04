@@ -87,6 +87,23 @@ export class Box implements Component {
 		return dispatchMouseToChildLines(layout, { ...event, x: contentX, y: contentY, width: contentWidth });
 	}
 
+	getSelectionLineJoins(width: number): ReadonlyMap<number, string> | undefined {
+		this.render(width);
+		const layout = this.childLines;
+		if (!layout) return undefined;
+		const contentWidth = Math.max(1, width - this.paddingX * 2);
+		const joins = new Map<number, string>();
+		let rowOffset = this.paddingY;
+		for (let index = 0; index < layout.children.length; index++) {
+			const childJoins = layout.children[index]!.getSelectionLineJoins?.(contentWidth);
+			if (childJoins) {
+				for (const [row, text] of childJoins) joins.set(rowOffset + row, text);
+			}
+			rowOffset += layout.parts[index]!.length;
+		}
+		return joins.size > 0 ? joins : undefined;
+	}
+
 	render(width: number): readonly string[] {
 		if (this.children.length === 0) {
 			return [];

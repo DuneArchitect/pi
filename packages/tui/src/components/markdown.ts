@@ -3,7 +3,14 @@ import markedCjkFriendly from "marked-cjk-friendly";
 import { renderLatex } from "../latex.ts";
 import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.ts";
 import type { Component } from "../tui.ts";
-import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
+import {
+	applyBackgroundToLine,
+	cjkPunctuationRegex,
+	flattenLines,
+	visibleWidth,
+	wrapTextWithAnsi,
+	wrapTextWithAnsiAndSelectionJoins,
+} from "../utils.ts";
 
 const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
 
@@ -307,6 +314,7 @@ interface RenderedBlock {
 	width: number;
 	nextTokenType: string | undefined;
 	lines: string[];
+	selectionLineJoins?: ReadonlyMap<number, string>;
 	/** Highlighted lines of the block's code, keyed by language and source; they survive a resize or new spacing. */
 	highlightedCode: Map<string, string[]>;
 }
@@ -324,6 +332,7 @@ export class Markdown implements Component {
 	private cachedText?: string;
 	private cachedWidth?: number;
 	private cachedLines?: string[];
+	private cachedSelectionLineJoins?: ReadonlyMap<number, string>;
 	// Parsed tokens depend only on the source, so they survive theme and width invalidation. Held weakly: a token tree is
 	// about ten times the size of its source, and every message of a long transcript keeps a Markdown component. The
 	// tokens survive a burst of re-renders, such as a theme preview, and are collected afterwards.
@@ -368,6 +377,12 @@ export class Markdown implements Component {
 		this.cachedText = undefined;
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
+		this.cachedSelectionLineJoins = undefined;
+	}
+
+	getSelectionLineJoins(width: number): ReadonlyMap<number, string> | undefined {
+		this.render(width);
+		return this.cachedSelectionLineJoins;
 	}
 
 	render(width: number): readonly string[] {
@@ -383,6 +398,7 @@ export class Markdown implements Component {
 		// Don't render anything if there's no actual text
 		if (!text || text.trim() === "") {
 			this.blocks = undefined;
+			this.cachedSelectionLineJoins = undefined;
 			const result: string[] = [];
 			// Update cache
 			this.cachedText = this.text;
@@ -411,17 +427,29 @@ export class Markdown implements Component {
 		const blocks = new Map<string, RenderedBlock>();
 		this.blocks = new WeakRef(blocks);
 		const contentLines: string[] = [];
+		let selectionLineJoins: Map<number, string> | undefined;
 		for (let i = 0; i < tokens.length; i++) {
 			const token = tokens[i];
 			const nextTokenType = tokens[i + 1]?.type;
 			const reused = reuseBlocks ? (blocks.get(token.raw) ?? previousBlocks?.get(token.raw)) : undefined;
-			const block = reused ?? { width: -1, nextTokenType, lines: [], highlightedCode: new Map() };
+			const block: RenderedBlock = reused ?? {
+				width: -1,
+				nextTokenType,
+				lines: [],
+				selectionLineJoins: undefined,
+				highlightedCode: new Map<string, string[]>(),
+			};
 			if (block.width !== width || block.nextTokenType !== nextTokenType) {
 				this.renderBlock(block, token, nextTokenType, width, contentWidth);
 			}
 			if (reuseBlocks) blocks.set(token.raw, block);
-			for (const line of block.lines) {
-				contentLines.push(line);
+			const rowOffset = contentLines.length + this.paddingY;
+			for (const line of block.lines) contentLines.push(line);
+			if (block.selectionLineJoins) {
+				selectionLineJoins ??= new Map<number, string>();
+				for (const [row, text] of block.selectionLineJoins) {
+					selectionLineJoins.set(rowOffset + row, text);
+				}
 			}
 		}
 
@@ -442,6 +470,7 @@ export class Markdown implements Component {
 		this.cachedText = this.text;
 		this.cachedWidth = width;
 		this.cachedLines = result;
+		this.cachedSelectionLineJoins = selectionLineJoins;
 
 		return result.length > 0 ? result : [""];
 	}
@@ -459,6 +488,7 @@ export class Markdown implements Component {
 		const rightMargin = " ".repeat(this.paddingX);
 		const bgFn = this.defaultTextStyle?.bgColor;
 		const lines: string[] = [];
+		let selectionLineJoins: Map<number, string> | undefined;
 		// Image lines skip wrapping, so split them here: hard breaks after an image must stay separate rows.
 		const tokenLines = this.renderToken(token, contentWidth, nextTokenType).flatMap((line) =>
 			isImageLine(line) ? line.split("\n") : [line],
@@ -468,7 +498,15 @@ export class Markdown implements Component {
 				lines.push(line);
 				continue;
 			}
-			for (const wrappedLine of wrapTextWithAnsi(line, contentWidth)) {
+			const wrapped = wrapTextWithAnsiAndSelectionJoins(line, contentWidth);
+			const rowOffset = lines.length;
+			if (wrapped.selectionJoins) {
+				selectionLineJoins ??= new Map<number, string>();
+				for (const [row, text] of wrapped.selectionJoins) {
+					selectionLineJoins.set(rowOffset + row, text);
+				}
+			}
+			for (const wrappedLine of wrapped.lines) {
 				const lineWithMargins = leftMargin + wrappedLine + rightMargin;
 				if (bgFn) {
 					lines.push(applyBackgroundToLine(lineWithMargins, width, bgFn));
@@ -482,6 +520,7 @@ export class Markdown implements Component {
 		this.blockHighlightedCode = undefined;
 		flattenLines(lines);
 		block.lines = lines;
+		block.selectionLineJoins = selectionLineJoins;
 		block.width = width;
 		block.nextTokenType = nextTokenType;
 	}

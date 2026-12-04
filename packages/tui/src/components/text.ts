@@ -1,5 +1,5 @@
 import type { Component } from "../tui.ts";
-import { applyBackgroundToLine, flattenLines, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
+import { applyBackgroundToLine, flattenLines, visibleWidth, wrapTextWithAnsiAndSelectionJoins } from "../utils.ts";
 
 /**
  * Text component - displays multi-line text with word wrapping
@@ -14,6 +14,7 @@ export class Text implements Component {
 	private cachedText?: string;
 	private cachedWidth?: number;
 	private cachedLines?: string[];
+	private cachedSelectionLineJoins?: ReadonlyMap<number, string>;
 
 	constructor(text: string = "", paddingX: number = 1, paddingY: number = 1, customBgFn?: (text: string) => string) {
 		this.text = text;
@@ -29,6 +30,7 @@ export class Text implements Component {
 		this.cachedText = undefined;
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
+		this.cachedSelectionLineJoins = undefined;
 	}
 
 	setCustomBgFn(customBgFn?: (text: string) => string): void {
@@ -36,6 +38,7 @@ export class Text implements Component {
 		this.cachedText = undefined;
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
+		this.cachedSelectionLineJoins = undefined;
 	}
 
 	setPaddingX(paddingX: number): void {
@@ -47,6 +50,12 @@ export class Text implements Component {
 		this.cachedText = undefined;
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
+		this.cachedSelectionLineJoins = undefined;
+	}
+
+	getSelectionLineJoins(width: number): ReadonlyMap<number, string> | undefined {
+		this.render(width);
+		return this.cachedSelectionLineJoins;
 	}
 
 	render(width: number): readonly string[] {
@@ -61,6 +70,7 @@ export class Text implements Component {
 			this.cachedText = this.text;
 			this.cachedWidth = width;
 			this.cachedLines = result;
+			this.cachedSelectionLineJoins = undefined;
 			return result;
 		}
 
@@ -72,7 +82,8 @@ export class Text implements Component {
 		const contentWidth = Math.max(1, width - paddingX * 2);
 
 		// Wrap text (this preserves ANSI codes but does NOT pad)
-		const wrappedLines = wrapTextWithAnsi(normalizedText, contentWidth);
+		const wrapped = wrapTextWithAnsiAndSelectionJoins(normalizedText, contentWidth);
+		const wrappedLines = wrapped.lines;
 
 		// Add margins and background to each line
 		const leftMargin = " ".repeat(paddingX);
@@ -109,6 +120,15 @@ export class Text implements Component {
 		this.cachedText = this.text;
 		this.cachedWidth = width;
 		this.cachedLines = result;
+		if (wrapped.selectionJoins && wrapped.selectionJoins.size > 0) {
+			const selectionLineJoins = new Map<number, string>();
+			for (const [row, text] of wrapped.selectionJoins) {
+				selectionLineJoins.set(row + this.paddingY, text);
+			}
+			this.cachedSelectionLineJoins = selectionLineJoins;
+		} else {
+			this.cachedSelectionLineJoins = undefined;
+		}
 
 		return result.length > 0 ? result : [""];
 	}

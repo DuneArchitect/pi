@@ -212,6 +212,10 @@ export class ScrollView extends Container {
 		throw new Error("ScrollView child cannot be cleared");
 	}
 
+	override getSelectionLineJoins(width: number): ReadonlyMap<number, string> | undefined {
+		return super.getSelectionLineJoins(this.getContentWidth(width));
+	}
+
 	override render(width: number): readonly string[] {
 		const contentWidth = this.getContentWidth(width);
 		const lines = this.child.render(contentWidth);
